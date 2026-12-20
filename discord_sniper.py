@@ -40,6 +40,20 @@ how many checks it can do before resting.
 It only tells you a name is free. It does not claim it; do that yourself in
 Settings > My Account > Username.
 
+Wordlists: put .txt files (lines, spaces or commas) in the wordlists/ folder.
+    python discord_sniper.py --list wordlists/words.txt
+    python discord_sniper.py --list words.txt --list-min 4 --list-max 6 --list-order az
+    python discord_sniper.py --helper         clean up / filter / split a big list by length
+In the menu: l checks a wordlist file, p opens the wordlist helper.
+
+Verify on find: a name that looks free is checked once more before you're alerted, so
+one-off flukes don't ping you. Turn it off with --no-verify.
+
+Scores and stats: every hit gets a 0-100 score (short, readable, real-word names rank high)
+and a tier: top, great, good, meh. The hit list, export and end-of-run summary are best-first.
+Each run also adds to discord_stats.json; press i in the menu to see which name types and themes
+actually find free names (free per 1,000 checks), so you can spend checks where they pay off.
+
 Hit alerts: put a Discord webhook URL (Channel settings > Integrations > Webhooks)
 in webhook.txt next to this script, or set DISCORD_WEBHOOK, or pass --webhook.
 Every free name is posted to that channel. Press w in the menu to send a test.
@@ -505,8 +519,9 @@ def export_hits() -> int:
     rows = read_hits()
     with HITS_CSV.open("w", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
-        w.writerow(["name", "kind", "time"])
-        w.writerows(rows)
+        w.writerow(["name", "kind", "time", "score"])
+        for name, kind, when in sorted(rows, key=lambda r: -score_name(r[0])):
+            w.writerow([name, kind, when, score_name(name)])
     return len(rows)
 
 
@@ -639,6 +654,218 @@ def make_random(patterns: list[str], done: set[str]):
 
 # ---------------------------------------------------------------- menu
 
+# ---------------------------------------------------------------- ranking and stats
+
+STATS = HERE / "discord_stats.json"
+_KNOWN: set[str] = set()
+THEMED_KINDS = {"word", "combo", "tagged", "swap-word", "swap-combo"}
+
+
+def known_words() -> set[str]:
+    if not _KNOWN:
+        _KNOWN.update(build_words("all", []))
+    return _KNOWN
+
+
+def score_name(name: str) -> int:
+    """0-100: how nice a name is to own. Short, readable, real-word names score high."""
+    known = known_words()
+    n = len(name)
+    s = 40 + {2: 34, 3: 30, 4: 26, 5: 20, 6: 14, 7: 9, 8: 5, 9: 2, 10: 0}.get(n, -(n - 10) * 3)
+    s -= 7 * sum(c.isdigit() for c in name)
+    s -= 8 * (name.count("_") + name.count("."))
+    letters = "".join(c for c in name if c.isalpha())
+    if name in known:
+        s += 24
+    elif any(name[:i] in known and name[i:] in known for i in range(3, n - 2)):
+        s += 14  # two real words joined
+    elif letters:
+        vowels = sum(c in "aeiou" for c in letters) / len(letters)
+        s += 6 if 0.25 <= vowels <= 0.6 else -6  # roughly pronounceable
+    if re.search(r"(.)\1\1", name):
+        s -= 6
+    return max(0, min(100, s))
+
+
+def tier(score: int) -> str:
+    return "top" if score >= 85 else "great" if score >= 70 else "good" if score >= 55 else "meh"
+
+
+def stat_keys(kind: str, name: str, theme: str) -> list[str]:
+    """Which stat buckets a checked name counts toward."""
+    if kind in THEMED_KINDS:
+        return [kind, f"theme:{theme}"]
+    if kind == "list":
+        return ["list"]
+    if kind in ("verify", "recheck"):
+        return []
+    return [f"random:{len(name)}{'c' if any(c.isdigit() for c in name) else 'l'}"]
+
+
+def load_stats() -> dict:
+    try:
+        data = json.loads(STATS.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def merge_stats(run_stats: dict) -> None:
+    """Adds one run's {bucket: [checked, free]} into discord_stats.json."""
+    if not run_stats:
+        return
+    total = load_stats()
+    for key, (c, f) in run_stats.items():
+        cur = total.setdefault(key, [0, 0])
+        cur[0] += c
+        cur[1] += f
+    try:
+        STATS.write_text(json.dumps(total, indent=1, sort_keys=True), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def stats_table(stats: dict, title: str) -> None:
+    rows = [(k, c, f) for k, (c, f) in stats.items() if c]
+    if not rows:
+        return
+    rows.sort(key=lambda r: (-r[2] / r[1], -r[1]))
+    print("  " + BOLD + PINK + title + RST + GREY + "   checked · free · free per 1,000" + RST)
+    for k, c, f in rows:
+        print(f"   {k.replace('theme:', 'theme  '):<22}{c:>8,}{GREEN}{f:>7}{RST}{GREY}{f / c * 1000:>10.1f}{RST}")
+
+
+# ---------------------------------------------------------------- bulk wordlists
+
+WORDLISTS = HERE / "wordlists"
+
+
+def load_wordlist(path: Path) -> list[str]:
+    """Every name-like token in a text file (lines, spaces or commas), lowercased, junk stripped, deduped."""
+    try:
+        text = path.read_text(encoding="utf-8-sig", errors="replace")
+    except OSError:
+        return []
+    out = []
+    for tok in re.split(r"[\s,;]+", text):
+        tok = re.sub(r"[^a-z0-9_.]", "", tok.lower())
+        if tok:
+            out.append(tok)
+    return list(dict.fromkeys(out))
+
+
+def list_wordlist_files() -> list[Path]:
+    return sorted(WORDLISTS.glob("*.txt")) if WORDLISTS.is_dir() else []
+
+
+def make_file_list(cfg: dict, done: set[str]):
+    """Checks every new name in a wordlist file once. cfg: path, min, max, order (shuffle / az / file)."""
+    names = [n for n in load_wordlist(Path(cfg["path"]))
+             if is_valid_shape(n) and n not in done and cfg["min"] <= len(n) <= cfg["max"]]
+    if cfg["order"] == "shuffle":
+        random.shuffle(names)
+    elif cfg["order"] == "az":
+        names.sort()
+    nxt = make_list(names)
+    nxt.total = len(names)
+    return nxt
+
+
+def wl_clean(path: Path) -> Path:
+    """Writes <name>.clean.txt: one name per line, lowercase, junk stripped, deduped. Input is untouched."""
+    WORDLISTS.mkdir(exist_ok=True)
+    out = WORDLISTS / f"{path.stem}.clean.txt"
+    out.write_text("\n".join(load_wordlist(path)) + "\n", encoding="utf-8")
+    return out
+
+
+def wl_filter(path: Path, lo: int, hi: int) -> Path:
+    """Writes <name>.<lo>-<hi>.txt with only names of that length range."""
+    WORDLISTS.mkdir(exist_ok=True)
+    out = WORDLISTS / f"{path.stem}.{lo}-{hi}.txt"
+    out.write_text("\n".join(w for w in load_wordlist(path) if lo <= len(w) <= hi) + "\n", encoding="utf-8")
+    return out
+
+
+def wl_split(path: Path) -> list[Path]:
+    """Writes <name>.4char.txt, <name>.5char.txt ... one file per name length."""
+    WORDLISTS.mkdir(exist_ok=True)
+    groups: dict[int, list[str]] = {}
+    for w in load_wordlist(path):
+        groups.setdefault(len(w), []).append(w)
+    outs = []
+    for n in sorted(groups):
+        out = WORDLISTS / f"{path.stem}.{n}char.txt"
+        out.write_text("\n".join(groups[n]) + "\n", encoding="utf-8")
+        outs.append(out)
+    return outs
+
+
+def ask_int(label: str, default: int) -> int:
+    raw = input(f"  {label} [{default}]: ").strip()
+    return int(raw) if raw.isdigit() else default
+
+
+def pick_wordlist(label: str) -> Path | None:
+    files = list_wordlist_files()
+    print()
+    for i, f in enumerate(files, 1):
+        print(f"   {PINK}{i:>2}{RST}  {f.name:<34}{GREY}{len(load_wordlist(f)):,} names{RST}")
+    if not files:
+        print("  " + GREY + f"no .txt files in {WORDLISTS.name}/ yet, put yours there" + RST)
+    print("  " + GREY + f"pick a number or type a file path ({label}), blank to cancel" + RST)
+    raw = input("  " + CYAN + ">" + RST + " ").strip().strip('"')
+    if not raw:
+        return None
+    if raw.isdigit() and 1 <= int(raw) <= len(files):
+        return files[int(raw) - 1]
+    p = Path(raw).expanduser()
+    if not p.exists():
+        p = WORDLISTS / raw
+    return p if p.is_file() else None
+
+
+def ask_list_config() -> dict | None:
+    """Menu: choose a wordlist file and how to use it."""
+    path = pick_wordlist("wordlist to check")
+    if not path:
+        return None
+    lo, hi = ask_int("shortest name to keep", 2), ask_int("longest name to keep", 32)
+    order = input("  order: shuffle, az or file [shuffle]: ").strip().lower()
+    return {"path": str(path), "min": lo, "max": hi, "order": order if order in ("az", "file") else "shuffle"}
+
+
+def wordlist_helper() -> str:
+    """Interactive tools for big wordlists. They never overwrite the input file. Returns a status note."""
+    print()
+    print("  " + BOLD + PINK + "wordlist helper" + RST + GREY + "  (your original file is never changed)" + RST)
+    path = pick_wordlist("file to process")
+    if not path:
+        return YELLOW + "wordlist helper cancelled" + RST
+    print()
+    print(f"   {PINK} 1{RST}  clean up         lowercase, strip junk, one name per line, remove duplicates")
+    print(f"   {PINK} 2{RST}  filter by length keep only names of a length range")
+    print(f"   {PINK} 3{RST}  split by length  one file per length (4char, 5char, ...)")
+    choice = input("\n  " + CYAN + ">" + RST + " ").strip()
+    if choice == "1":
+        outs = [wl_clean(path)]
+    elif choice == "2":
+        outs = [wl_filter(path, ask_int("shortest", 2), ask_int("longest", 32))]
+    elif choice == "3":
+        outs = wl_split(path)
+    else:
+        return YELLOW + "wordlist helper cancelled" + RST
+    print()
+    for o in outs[:12]:
+        print(f"   {GREEN}wrote{RST} {WORDLISTS.name}/{o.name}  {GREY}{len(load_wordlist(o)):,} names{RST}")
+    if len(outs) > 12:
+        print("  " + GREY + f"... and {len(outs) - 12} more files" + RST)
+    input("\n  " + GREY + "press enter to go back" + RST + " ")
+    return GREEN + f"wrote {len(outs)} file(s) in {WORDLISTS.name}/" + RST
+
+
+# ---------------------------------------------------------------- menu
+
 MENU = [
     ("words", "one aesthetic words", "lunar, velvet, mirage"),
     ("combos", "two aesthetic words", "lunarvelvet"),
@@ -681,6 +908,9 @@ def show_menu(session: dict) -> None:
     print(f"   {PINK} t{RST}  {'word theme: ' + session['theme']:<26}{DIM}{GREY}press t to change ({', '.join(THEME_ORDER)}){RST}")
     print(f"   {PINK} s{RST}  {'colour skin: ' + SKIN['name']:<26}{DIM}{GREY}press s to change ({', '.join(SKIN_ORDER)}){RST}")
     print(f"   {PINK} w{RST}  {'webhook: ' + ('on' if HOOK['url'] else 'off'):<26}{DIM}{GREY}press w to send a test alert{RST}")
+    print(f"   {PINK} i{RST}  {'hit stats':<26}{DIM}{GREY}which name types actually find free names{RST}")
+    print(f"   {PINK} l{RST}  {'check a wordlist file':<26}{DIM}{GREY}every name in a .txt file, from {WORDLISTS.name}/{RST}")
+    print(f"   {PINK} p{RST}  {'process wordlists':<26}{DIM}{GREY}clean up, filter or split big lists by length{RST}")
 
     past = len(read_names(CHECKED))
     if past or hits:
@@ -698,14 +928,16 @@ def show_hits() -> None:
     if not rows:
         print("  " + GREY + "no hits yet" + RST)
         return
-    print("  " + BOLD + PINK + f"{len(rows)} hits" + RST + GREY + "  (newest last, all saved in hits.txt)" + RST)
+    rows = sorted(rows, key=lambda r: -score_name(r[0]))
+    print("  " + BOLD + PINK + f"{len(rows)} hits" + RST + GREY + f"  (best score first, all saved in {HITS.name})" + RST)
     print()
-    for name, kind, when in rows[-40:]:
-        print(f"   {GREEN}{name:<24}{RST}{GREY}{kind:<12}{when.replace('T', ' ')}{RST}")
+    for name, kind, when in rows[:40]:
+        sc = score_name(name)
+        print(f"   {GREEN}{name:<24}{RST}{BOLD}{sc:>3}{RST} {GREY}{tier(sc):<6}{kind:<12}{when.replace('T', ' ')}{RST}")
     if len(rows) > 40:
-        print("  " + GREY + f"... and {len(rows) - 40} older ones in hits.txt" + RST)
+        print("  " + GREY + f"... and {len(rows) - 40} more in {HITS.name}" + RST)
     print()
-    print("  " + GREY + "copy-friendly: " + RST + ", ".join(n for n, _, _ in rows[-40:]))
+    print("  " + GREY + "copy-friendly: " + RST + ", ".join(n for n, _, _ in rows[:40]))
 
 
 def ask_menu(session: dict) -> set[str] | None:
@@ -728,6 +960,36 @@ def ask_menu(session: dict) -> set[str] | None:
             return {key for key, _, _ in MENU}
         if raw == "t":
             session["theme"] = THEME_ORDER[(THEME_ORDER.index(session["theme"]) + 1) % len(THEME_ORDER)]
+            continue
+        if raw == "i":
+            st = load_stats()
+            if not st:
+                note = YELLOW + "no stats yet, run some checks first" + RST
+                continue
+            print()
+            stats_table(st, "all-time hit rates")
+            print()
+            print("  " + GREY + "higher free-per-1,000 = worth running more. Delete discord_stats.json to reset." + RST)
+            try:
+                input("\n  " + GREY + "press enter to go back" + RST + " ")
+            except (EOFError, KeyboardInterrupt):
+                return None
+            continue
+        if raw == "l":
+            try:
+                cfg = ask_list_config()
+            except (EOFError, KeyboardInterrupt):
+                cfg = None
+            if not cfg:
+                note = YELLOW + "no wordlist chosen" + RST
+                continue
+            session["list"] = cfg
+            return {"list"}
+        if raw == "p":
+            try:
+                note = wordlist_helper()
+            except (EOFError, KeyboardInterrupt):
+                note = YELLOW + "wordlist helper cancelled" + RST
             continue
         if raw == "w":
             if HOOK["url"]:
@@ -768,7 +1030,7 @@ def ask_menu(session: dict) -> set[str] | None:
                 break
         if picks:
             return picks
-        note = RED + "x" + RST + f" type numbers from 1 to {EVERYTHING}, like 2 or 1,4,6 (or v, c, h, e, t, s, w, 0)"
+        note = RED + "x" + RST + f" type numbers from 1 to {EVERYTHING}, like 2 or 1,4,6 (or v, c, h, e, t, s, w, i, l, p, 0)"
 
 
 # ---------------------------------------------------------------- running
@@ -795,10 +1057,15 @@ def run(chosen: set[str], words: list[str], args, session: dict) -> None:
     patterns = [p for p in ("2l", "2c", "3l", "4l", "3c", "4c", "5l", "6l", "5c", "6c") if p in chosen]
     if patterns:
         makers["+".join(patterns)] = make_random(patterns, done)
+    if "list" in chosen:
+        makers["list"] = make_file_list(session["list"], done)
+        print("  " + GREY + f"wordlist: {makers['list'].total:,} new names queued from "
+              f"{Path(session['list']['path']).name}" + RST)
 
     kinds = list(makers)
     checked = free = 0
     found: list[str] = []
+    stat: dict[str, list[int]] = {}   # bucket -> [checked, free], saved to discord_stats.json at the end
     last_hit = ""
     tries: dict[str, int] = {}
     backoff = 30
@@ -885,7 +1152,7 @@ def run(chosen: set[str], words: list[str], args, session: dict) -> None:
                     elif since_rest >= 30:  # learn: from now on rest a bit before the point that limited us
                         burst = int(since_rest * 0.8)
                     try:  # Discord may say how long to wait
-                        wait_for = min(max(float(detail), 5.0), 900.0)
+                        wait_for = min(max(float(detail), 5.0), 900.0) + random.uniform(0.5, 1.2)  # Discord's time plus a little jitter
                     except ValueError:
                         wait_for = backoff
                     emit(f"  {stamp}  {YELLOW}!{RST} {YELLOW}rate limited, waiting {wait_for:.0f}s, "
@@ -915,6 +1182,8 @@ def run(chosen: set[str], words: list[str], args, session: dict) -> None:
                 bad_run = 0
                 checked += 1
                 since_rest += 1
+                for key in stat_keys(kind, name, session.get("theme", "all")):
+                    stat.setdefault(key, [0, 0])[0] += 1
                 when = datetime.now().isoformat(timespec="seconds")
                 log.write(f"{name}\t{status}\t{when}\n")
                 log.flush()
@@ -925,14 +1194,28 @@ def run(chosen: set[str], words: list[str], args, session: dict) -> None:
                     else:
                         emit(f"  {stamp}  {RED}✗ {name:<22}{status} now{RST}")
                 elif status == "free":
-                    free += 1
-                    found.append(name)
-                    last_hit = name
-                    session["hits"].append(name)
-                    hits.write(f"{name}\t{kind}\t{when}\n")
-                    hits.flush()
-                    notify(f"★ **{name}** is free ({kind}), claim it now: Settings > My Account > Username")
-                    emit(f"  {stamp}  {BOLD}{GREEN}★ {name:<22}FREE{RST}  {GREY}({kind}){RST}{bell}")
+                    sure = "yes"
+                    if not args.no_verify:  # check once more before alerting, so one-off flukes don't ping you
+                        time.sleep(max(1.0, delay))
+                        again, _ = check(name)
+                        sure = "yes" if again == "free" else ("no" if again == "taken" else "unsure")
+                    if sure == "no":
+                        log.write(f"{name}\ttaken\t{datetime.now().isoformat(timespec='seconds')}\n")
+                        log.flush()
+                        emit(f"  {stamp}  {YELLOW}~ {name:<22}false alarm, taken on recheck{RST}")
+                    else:
+                        tag = " (unconfirmed)" if sure == "unsure" else ""
+                        sc = score_name(name)
+                        for key in stat_keys(kind, name, session.get("theme", "all")):
+                            stat[key][1] += 1
+                        free += 1
+                        found.append(name)
+                        last_hit = name
+                        session["hits"].append(name)
+                        hits.write(f"{name}\t{kind}\t{when}\n")
+                        hits.flush()
+                        notify(f"★ **{name}** is free ({kind}){tag} · score {sc} ({tier(sc)}), claim it now: Settings > My Account > Username")
+                        emit(f"  {stamp}  {BOLD}{GREEN}★ {name:<22}FREE{RST}  {GREY}({kind}){tag} · {RST}{BOLD}{sc}{RST} {GREY}{tier(sc)}{RST}{bell}")
                 elif not args.hits_only:
                     emit(f"  {stamp}  {DIM}{GREY}- {name:<20}{status}{RST}")
                 draw()
@@ -959,7 +1242,13 @@ def run(chosen: set[str], words: list[str], args, session: dict) -> None:
           + GREY + f" · ~{checked / minutes:.0f} per minute" + RST
           + (GREY + f" · saved in {HITS.name}" + RST if found else ""))
     if found:
-        print("  " + GREEN + "found: " + ", ".join(found) + RST)
+        best = sorted(found, key=score_name, reverse=True)
+        print("  " + GREEN + "found, best first: " + ", ".join(f"{n} ({score_name(n)})" for n in best) + RST)
+    if stat:
+        print()
+        stats_table(stat, "this run")
+        print("  " + GREY + "press i in the menu for all-time hit rates" + RST)
+        merge_stats(stat)
     time.sleep(1.5)
 
 
@@ -1040,12 +1329,18 @@ def splash() -> None:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description="USER SNIPE: checks whether Discord usernames are free.")
-    ap.add_argument("--mode", choices=("all", "words", "combos", "tags", "swap", "random", "verify", "recheck"),
+    ap.add_argument("--mode", choices=("all", "words", "combos", "tags", "swap", "random", "verify", "recheck", "list"),
                     default="all")
     ap.add_argument("--patterns", nargs="+", choices=PATTERNS, default=list(PATTERNS),
                     help="random names to try (default: all)")
     ap.add_argument("--theme", choices=THEME_ORDER, default="all", help="which word list to use (default: all)")
     ap.add_argument("--skin", choices=SKIN_ORDER, default=SKIN["name"], help="colour skin (default blurple)")
+    ap.add_argument("--list", metavar="FILE", help="check every name in a wordlist file (see also --helper)")
+    ap.add_argument("--list-min", type=int, default=2, help="shortest name to take from --list (default 2)")
+    ap.add_argument("--list-max", type=int, default=32, help="longest name to take from --list (default 32)")
+    ap.add_argument("--list-order", choices=("shuffle", "az", "file"), default="shuffle", help="order for --list")
+    ap.add_argument("--helper", action="store_true", help="open the wordlist helper (clean, filter, split by length)")
+    ap.add_argument("--no-verify", action="store_true", help="don't double-check a free name before alerting")
     ap.add_argument("--webhook", help="Discord webhook URL for hit alerts (or use webhook.txt / DISCORD_WEBHOOK)")
     ap.add_argument("--max-word", type=int, default=0, help="longest single word to use (default 0 = no limit)")
     ap.add_argument("--wordfile", help="extra words, one per line (added to the built-in lists)")
@@ -1061,11 +1356,19 @@ def main() -> None:
     ap.add_argument("--hits-only", action="store_true", help="only print free names")
     ap.add_argument("--quiet", action="store_true", help="no beep when a name is found")
     args = ap.parse_args()
+    if args.helper:
+        print(wordlist_helper().replace(GREEN, "").replace(YELLOW, "").replace(RST, ""))
+        return
     args.max_len = max(6, min(20, args.max_len))
     args.delay = max(1.0, args.delay)
     args.min_delay = max(1.0, min(args.min_delay, args.delay))
     args.burst = max(0, args.burst)
     args.rest = max(0.5, args.rest)
+
+    if args.mode == "list" and not args.list:
+        sys.exit("  x --mode list needs --list FILE")
+    if args.list and not Path(args.list).is_file() and not (WORDLISTS / args.list).is_file():
+        sys.exit(f"  x can't find {args.list}")
 
     AUTH["token"] = load_token()
     if not AUTH["token"]:
@@ -1085,7 +1388,11 @@ def main() -> None:
     session = {"checked": 0, "hits": [], "runs": 0, "theme": args.theme, "recheck_days": args.recheck_days}
 
     # --mode or --patterns given: run once and exit. Otherwise: menu, and back to it after every stop.
-    if "--mode" in sys.argv or "--patterns" in sys.argv:
+    if args.list:
+        lp = Path(args.list) if Path(args.list).is_file() else WORDLISTS / args.list
+        session["list"] = {"path": str(lp), "min": args.list_min, "max": args.list_max, "order": args.list_order}
+
+    if "--mode" in sys.argv or "--patterns" in sys.argv or args.list:
         chosen = set()
         if args.mode in ("all", "words"):
             chosen.add("words")
@@ -1101,6 +1408,8 @@ def main() -> None:
             chosen = {"verify"}
         if args.mode == "recheck":
             chosen = {"recheck"}
+        if args.list:
+            chosen = {"list"}
         show_banner()
         run(chosen, build_words(args.theme, extra_words, args.max_word), args, session)
         return
