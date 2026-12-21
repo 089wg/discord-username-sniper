@@ -1,0 +1,4 @@
+# Copy to tokens.txt and put one account token per line. Lines starting with # are ignored.
+# Never share this file.
+PASTE_TOKEN_FOR_ACCOUNT_1_HERE
+PASTE_TOKEN_FOR_ACCOUNT_2_HERE

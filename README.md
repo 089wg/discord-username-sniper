@@ -3,12 +3,14 @@
 A terminal tool that checks whether **Discord usernames** are free. It runs the same availability check the Discord client uses when you change your username, and tells you the moment a name comes back free.
 
 - Pure Python, standard library only. Nothing to `pip install`.
-- Menu-driven: pick what to check, press Ctrl+C to stop, and you're back at the menu.
+- Arrow-key menu with everything on one screen: start, settings, filters, speed, tokens, proxies, hits, stats and more. Press Ctrl+C to stop and you're back at the menu.
 - 16 word themes (about 1,500 words), 15 name styles, and tools to verify and recheck your hits.
 - Webhook alerts, so Discord pings you when a name is free.
 - Verify on find: a free name is checked twice before it alerts you, so flukes don't ping you.
 - Name scores and hit stats: every hit is ranked 0 to 100, and you can see which name types actually find free names.
 - Bulk wordlists: check whole `.txt` files, and clean up, filter or split huge lists by length.
+- **Many accounts at once:** every token in `tokens.txt` is its own worker with its own pace and rate-limit timer, sharing one queue of names.
+- **Proxies:** HTTP proxies from `proxies.txt`, or `--auto-proxy` to find free ones for you and replace dead ones as it runs. Tested at start, one per account (sticky) or rotating, with automatic failover.
 - Slow, polite pacing that backs off on rate limits and rests between bursts.
 - Remembers every name it checked, so a restart carries on where it stopped.
 - 4 colour skins.
@@ -33,6 +35,7 @@ Discord has no public username check, so this tool needs an **account token**, a
 8. [Wordlist files](#8-wordlist-files)
 9. [Word themes](#9-word-themes)
 10. [Speed and staying safe](#10-speed-and-staying-safe)
+    - [Multiple accounts](#multiple-accounts-tokenstxt) and [proxies](#proxies-proxiestxt)
 11. [Command-line options](#11-command-line-options)
 12. [Troubleshooting](#12-troubleshooting)
 13. [Files](#13-files)
@@ -59,8 +62,8 @@ If you can't see the panel, widen DevTools or undock it into its own window (⋮
 
 Then give the token to the tool, in one of three ways:
 
-- **`token.txt` (easiest):** create a file called `token.txt` in the same folder as `discord_sniper.py`, paste the token on one line, and save. Make sure it isn't saved as `token.txt.txt` (turn on *View > File name extensions* in Windows to check).
-- **Environment variable:** set `DISCORD_TOKEN`.
+- **`tokens.txt` or `token.txt` (easiest):** create the file in the same folder as `discord_sniper.py`, paste the token on one line, and save. Make sure it isn't saved as `tokens.txt.txt` (turn on *View > File name extensions* in Windows to check). For more accounts, put one token per line (see [Multiple accounts](#multiple-accounts-tokenstxt)).
+- **Environment variable:** set `DISCORD_TOKEN` (several tokens separated by commas).
 - **Paste when asked:** run the tool and paste it at the prompt. It isn't saved.
 
 > **Warning:** never paste code into the DevTools console because someone told you to. That is how tokens get stolen. The steps above only *read* a header, and nothing is pasted into the browser. Never post your token in a screenshot, chat or issue.
@@ -73,45 +76,53 @@ Then give the token to the tool, in one of three ways:
 | macOS / Linux | `./run.sh` |
 | Anywhere | `python discord_sniper.py` |
 
-On start it prints one line about your token:
+On start it prints how many accounts it found:
 
 ```
-token loaded from token.txt: 68 characters, 2 dots (looks right)
+accounts loaded: 3 (tokens.txt: 3)
 ```
 
-If it says `looks WRONG`, you copied the wrong value or only part of it. Copy it again. A user token is a single string of about 70 characters with exactly 2 dots.
+If it says `look WRONG`, you copied the wrong value or only part of it. Copy it again. A user token is a single string of about 70 characters with exactly 2 dots.
 
 ## 4. Using the menu
 
-Type the number of what you want to check. You can pick several at once, separated by commas, like `1,4,6`. Press **Ctrl+C** at any time to stop and return to the menu.
+The menu opens with everything on one screen. Move with the **↑ / ↓** arrow keys, press **Enter** to open an item, **Esc** to go back. Each line shows its current setting, and a short explanation of the selected line appears under the list.
 
-| Pick | What it tries | Example |
-| --- | --- | --- |
-| one aesthetic words | single words | `lunar`, `velvet` |
-| two aesthetic words | two words joined | `lunarvelvet` |
-| word + tag | a word with a prefix or suffix | `itsluna`, `lunacore`, `luna.xo` |
-| one word + swap | a letter swapped for a look-alike digit | `m1rage`, `l4vender` |
-| two words + swap | two words with a swap | `noprom1ses` |
-| random 2 to 6 letters | random letters | `abcd` |
-| random 2 to 6 letters+digits | random letters and digits | `a0bc1` |
-| everything | all of the above | |
+```
+  ▸ Start searching   3 account(s) · proxies auto-search · 5 name types
+    Search settings   5 name types · theme all
+    Search filter     length 4-6 · no digits
+    Speed & safety    3s per account · auto speed
+    Tokens            3 usable of 3
+    Proxies           8 usable of 8 · sticky · auto
+    Hits              27 saved
+    Stats             4,210 names tracked
+    Wordlists         2 files
+    Alerts            webhook on
+    Appearance        colour skin: blurple
+    Exit              close the program
+```
 
-**Tools** (type the letter):
-
-| Key | What it does |
+| Item | What it does |
 | --- | --- |
-| `v` | verify your saved hits are still free |
-| `c` | recheck old taken names (names can free up later) |
-| `h` | show your hits, best score first |
-| `e` | export hits to `discord_hits.csv` |
-| `t` | change the word theme |
-| `s` | change the colour skin |
-| `w` | send a test webhook alert |
-| `i` | hit stats: which name types find free names |
-| `l` | check every name in a wordlist file |
-| `p` | wordlist helper: clean up, filter or split big lists |
+| **Start searching** | Runs with your current settings, using every account at once. **Ctrl+C** stops; your stats stay on screen until you press Enter. |
+| **Search settings** | Pick the name types (space ticks them), the word theme, max word lengths, double-check on find, show only hits, beep. |
+| **Search filter** | Only check names that match: shortest/longest, starts with, ends with, contains, leave out, digits and `_ .` on/off, minimum score. Filters save checks. |
+| **Speed & safety** | Delay, fastest delay, rest after N checks, rest length, auto speed. All per account. |
+| **Tokens** | See your accounts, add one (hidden input, saved to `tokens.txt`), remove one, check which still work, reload the files. |
+| **Proxies** | Use proxies on/off, auto-search free proxies, how many to keep, sticky/rotate, load and test now, see the list, add one. |
+| **Hits** | Show your hits (best score first), verify they are still free, recheck old taken names, export to CSV. |
+| **Stats** | Which name types find the most free names. |
+| **Wordlists** | Check a whole `.txt` file, or clean up, filter and split big lists. |
+| **Alerts** | Set, test or remove the webhook that pings Discord on a hit. |
+| **Appearance** | Press Enter or ←/→ to change the colour skin. |
+| **Exit** | Close the program. |
 
-**What gives the best results:** very short names and plain dictionary words are almost always taken. Two-word, tagged and swap names (menu options 2 to 5) find free names far more often than random 2 to 4 character names do.
+Your menu choices (name types, filters, speed, proxy options, theme and skin) are saved in `discord_settings.json` and come back next time. A command-line flag you type always wins over a saved value. Tokens and proxies are never stored there, only in `tokens.txt` and `proxies.txt`.
+
+If the arrow-key menu doesn't work in your terminal, start with `--classic-menu` for the old numbered menu. It also appears automatically when the program isn't running in a normal terminal.
+
+**What gives the best results:** very short names and plain dictionary words are almost always taken. Two-word, tagged and swap names find free names far more often than random 2 to 4 character names do. Those are ticked by default.
 
 ## 5. Reading the screen
 
@@ -123,7 +134,7 @@ Type the number of what you want to check. You can pick several at once, separat
 
 - `-` is a name that's taken.
 - `★ ... FREE` is a name that's free. It beeps (`--quiet` turns that off) and is saved to `discord_hits.txt`.
-- The bottom line is the live status: names checked, hits, speed, current delay, elapsed time and the last hit.
+- The bottom line is the live status: names checked, hits, accounts ready out of total, usable proxies, speed, elapsed time and the last hit.
 - `~ ... false alarm` means a name looked free but was taken on the second check, so you weren't alerted.
 - `(unconfirmed)` means the second check couldn't run (for example a rate limit), so treat that hit with caution.
 - `!` lines are rate limits or errors. It waits as long as Discord asks, plus a little extra, and resumes on its own.
@@ -197,10 +208,57 @@ The defaults are deliberately slow to protect your account: about 3 seconds per 
 | Balanced | the default |
 | Faster (riskier) | `python discord_sniper.py --delay 2 --min-delay 1.5 --burst 100 --rest 3` |
 
+Speeds below are **per account**. Three accounts at 3 seconds each check about three times as many names per minute as one.
+
+### Multiple accounts (`tokens.txt`)
+
+Put one token per line in `tokens.txt` (blank lines and lines starting with `#` are ignored). You can also use `token.txt`, `--tokens FILE` or `DISCORD_TOKEN`; all of them are combined and duplicates are removed.
+
+- Each account is a worker with its **own** delay, rate-limit timer, burst size and rest cycle, and the workers start staggered so they don't fire together.
+- All workers pull from **one shared queue**, so no name is checked twice. If an account gets rate limited, only that account waits, and its name goes back to the queue for another account.
+- A token Discord rejects (401) or flags (403) is dropped for the rest of the session; the others carry on. The run only stops when no accounts are left.
+- Tokens are never printed in full. Accounts show as `#2(…ab12)`.
+
+### Proxies (`proxies.txt`)
+
+If `proxies.txt` exists next to the script (or you pass `--proxies FILE`), every request goes through your proxies. One proxy per line, in any of these forms:
+
+```
+host:port
+user:pass@host:port
+host:port:user:pass
+http://user:pass@host:port
+```
+
+Only **HTTP proxies** are supported, since that needs no extra libraries. `socks4`/`socks5` lines are reported and skipped.
+
+- **At start** every proxy is tested against Discord's public gateway endpoint (no login is sent) and dead ones are dropped. Use `--no-proxy-test` to skip this.
+- `--proxy-mode sticky` (default): each account keeps one proxy, and the least-used one is chosen first. It only moves to another proxy if its own fails. This looks the most like normal use of an account.
+- `--proxy-mode rotate`: every request uses the next proxy in turn.
+- A proxy that can't connect rests 20 seconds, then 40, 80 and so on, and is dropped after 5 failures in a row. A proxy that rejects its login (407) is dropped at once.
+- A block page from Discord's gateway (a 429 or 403 that isn't JSON) rests that **proxy**, not the account. A normal Discord rate limit (JSON with `retry_after`) rests the **account**.
+- **It never falls back to your own IP.** If every proxy is dead it stops and tells you. Use `--no-proxy` if you want a direct connection.
+
+### Free proxies, found automatically (`--auto-proxy`)
+
+```
+python discord_sniper.py --auto-proxy
+```
+
+No `proxies.txt` needed. It downloads public free HTTP proxy lists, tests hundreds of them against Discord's gateway endpoint, keeps the ones that really work, and **keeps searching while it runs**: when a proxy fails twice in a row or gets blocked by Discord's gateway it is dropped, and a background search finds new ones to keep `--auto-proxy-count` (default 10) usable. If `proxies.txt` also exists, those proxies are used too and the free ones top them up.
+
+- It starts as soon as every account has a working proxy, then fills up to the target in the background.
+- If the pool runs dry it waits for the search instead of using your own IP.
+- Use your own lists with `--proxy-source URL` (plain `ip:port` lines, repeat for several). That replaces the built-in lists (TheSpeedX, monosans and proxifly on GitHub).
+- Expect a low success rate: often only 1 to 3 in 100 free proxies work with Discord, and each one lasts minutes to hours. The first search can take up to 2 minutes, and speed will be slower and less steady than paid proxies.
+- Your token stays safe in transit: requests go through an encrypted tunnel (HTTPS CONNECT) and certificates are still checked, so a free proxy sees only that you connected to discord.com, not your token or the answers.
+
+Which limit actually slows you down (per account or per IP) is decided by Discord and can change. More accounts raise the per-account ceiling, and proxies keep many accounts from sharing one IP. If you only have one account, proxies mostly help with IP-level limits.
+
 Tips:
 - Run in sessions of about an hour instead of non-stop for days.
 - Stop right away on a 403, a captcha or a verification prompt.
-- Don't use the same account you'd hate to lose, and don't run several accounts from one connection.
+- Don't use an account you'd hate to lose. If you run several accounts, give them proxies rather than one shared connection.
 
 ## 11. Command-line options
 
@@ -219,12 +277,26 @@ python discord_sniper.py --list wordlists/example.txt
 python discord_sniper.py --helper
 python discord_sniper.py --no-verify
 python discord_sniper.py --hits-only --quiet
+python discord_sniper.py --classic-menu
+```
+
+Accounts and proxies:
+
+```
+--tokens FILE         extra token file (also read: tokens.txt, token.txt, DISCORD_TOKEN)
+--proxies FILE        proxy list (default: proxies.txt if it exists)
+--proxy-mode sticky   sticky (default) or rotate
+--auto-proxy          search free proxy lists and keep replacing dead ones
+--auto-proxy-count 10 usable free proxies to keep (with --auto-proxy)
+--proxy-source URL    your own proxy list URL for --auto-proxy (repeatable)
+--no-proxy            ignore proxies.txt, connect directly
+--no-proxy-test       skip the start-up proxy test
 ```
 
 All pacing options:
 
 ```
---delay 3         starting pause between checks, in seconds
+--delay 3         starting pause between checks, in seconds (per account)
 --min-delay 2     fastest allowed pause (never below 1)
 --burst 0         checks before an automatic rest (0 = it learns the number)
 --rest 2          minutes to rest between bursts
@@ -239,9 +311,13 @@ All pacing options:
 | --- | --- |
 | `token rejected (401)` | Discord doesn't accept the token. Check the `looks right` line at start. Re-copy the token, make sure the account still logs in normally, and note that changing the password or logging out everywhere invalidates old tokens. Also check that no old `DISCORD_TOKEN` variable is overriding `token.txt`. |
 | `account blocked or flagged (403)` | The token is valid but Discord is restricting the account. Stop using this account for the tool. |
-| `rate limited, waiting ...` | Normal. It waits and resumes. If it happens constantly, raise `--delay`. |
+| `rate limited, waiting ...` | Normal. That account waits and resumes, the others continue. If it happens constantly, raise `--delay`. |
 | `lots of errors in a row` | Probably a network problem or a Discord outage. It pauses for a minute by itself. |
-| `no token` | It couldn't find a token. Check `token.txt` is in the same folder and isn't named `token.txt.txt`. |
+| `no token` | It couldn't find a token. Check `tokens.txt` is in the same folder and isn't named `tokens.txt.txt`. |
+| `account #2(…ab12): token rejected (401), dropped` | That one account is unusable, the others keep running. Replace its line in `tokens.txt`. |
+| `proxy ... failed`, `resting it` | Normal with unreliable proxies. It switches to another one. Free proxy lists are mostly dead; the start-up test drops them for you. |
+| `every proxy is dead or rejected, stopping` | No proxy works any more. Replace them, or run with `--no-proxy`. |
+| `'socks5' proxies aren't supported` | Only HTTP proxies work. Ask your provider for the HTTP endpoint, or use a different list. |
 | Can't paste into the prompt | Use `token.txt` instead. |
 | `python is not recognized` | Reinstall Python and tick **Add python.exe to PATH**. |
 | Webhook test does nothing | Check the URL starts with `https://discord.com/api/webhooks/` and that the webhook wasn't deleted. |
@@ -253,12 +329,14 @@ All pacing options:
 | `discord_sniper.py` | the tool |
 | `art.txt` | start-screen text art |
 | `run.bat` / `run.sh` | launchers for Windows / macOS and Linux |
-| `token.txt` | your token (you create it, git-ignored) |
+| `tokens.txt` / `token.txt` | your tokens, one per line (you create it, git-ignored; see `tokens.example.txt`) |
+| `proxies.txt` | your HTTP proxies, one per line (you create it, git-ignored; see `proxies.example.txt`) |
 | `webhook.txt` | your webhook URL (you create it, git-ignored) |
 | `discord_hits.txt` | free names found |
 | `discord_checked.txt` | every name checked, with the time, so it never repeats one |
 | `discord_hits.csv` | made by the export tool, with scores |
 | `discord_stats.json` | running hit-rate stats per name type and theme |
+| `discord_settings.json` | your saved menu settings (made by the program, git-ignored) |
 | `wordlists/` | your wordlist `.txt` files, and the helper's output |
 
 ## Disclaimer

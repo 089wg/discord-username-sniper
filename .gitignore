@@ -1,7 +1,10 @@
 token.txt
+tokens.txt
+proxies.txt
 discord_hits.txt
 discord_hits.csv
 discord_checked.txt
 __pycache__/
 webhook.txt
 discord_stats.json
+discord_settings.json

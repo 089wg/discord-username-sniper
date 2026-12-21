@@ -1,0 +1,7 @@
+# Copy to proxies.txt, one HTTP proxy per line. Lines starting with # are ignored.
+# All of these forms work:
+1.2.3.4:8080
+user:password@1.2.3.4:8080
+1.2.3.4:8080:user:password
+http://user:password@proxy.example.com:3128
+# socks4/socks5 are not supported.
